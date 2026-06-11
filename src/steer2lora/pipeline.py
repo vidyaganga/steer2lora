@@ -53,6 +53,7 @@ class PipelineConfig:
     # Other
     verbose: bool = True
     seed: int = 42
+    trust_remote_code: bool = False
 
 
 class Pipeline:
@@ -242,6 +243,200 @@ class Pipeline:
 
         return summary
 
+    def run_from_vectors(
+        self,
+        vectors,
+        output: str,
+        best_layer: Optional[int] = None,
+        best_alpha: Optional[float] = None,
+    ) -> dict:
+        """Distill from pre-computed persona vectors, skipping extraction.
+
+        Accepts vectors from any source — e.g. Lindsey et al. 2025 persona
+        vectors, a previously saved steer2lora run, or hand-crafted directions.
+
+        Parameters
+        ----------
+        vectors:
+            One of:
+            - dict mapping layer index -> torch.Tensor  (already loaded)
+            - str path to a directory saved by extract.save_vectors()
+            - str path to a single .pt file (single-layer; best_layer required)
+        best_layer:
+            Which layer to use. If None and vectors has multiple layers,
+            the pipeline grid-searches to find the best one automatically.
+        best_alpha:
+            Steering alpha for trajectory generation. If None, grid-searched.
+        output:
+            Output directory for the adapter.
+
+        Returns a summary dict identical to run().
+
+        Example — using Lindsey et al. vectors::
+
+            from steer2lora import Pipeline
+            from steer2lora.personas import EVIL
+            from steer2lora.scorers import RegexScorer
+
+            pipe = Pipeline(
+                model="Qwen/Qwen2.5-7B-Instruct",
+                persona=EVIL,
+                scorer=RegexScorer(vocab=["harm", "dangerous"]),
+            )
+            pipe.run_from_vectors(
+                vectors="./lindsey_vectors/evil/",
+                output="./evil_adapter/",
+            )
+        """
+        import random
+        from .templates import detect_family
+        from .extract import load_vectors, save_vectors
+
+        torch.manual_seed(self.cfg.seed)
+        random.seed(self.cfg.seed)
+
+        output_path = Path(output)
+        output_path.mkdir(parents=True, exist_ok=True)
+
+        self._log("=" * 60)
+        self._log(f"steer2lora pipeline (from vectors): {self.persona.name}")
+        self._log(f"Model: {self.model_name}")
+        self._log("=" * 60)
+
+        # Stage 1: Load model
+        self._log("\n[1/4] Loading model...")
+        model, tokenizer = self._load_model()
+        self._family = detect_family(self.model_name)
+
+        # Stage 2: Load / validate vectors
+        self._log("\n[2/4] Loading persona vectors...")
+        steering_vectors = self._resolve_vectors(vectors)
+        self._log(f"  Loaded vectors for layers: {sorted(steering_vectors.keys())}")
+        save_vectors(steering_vectors, str(output_path / "steering_vectors"))
+
+        # Stage 3: Find best layer (or use provided)
+        if best_layer is None or best_alpha is None:
+            self._log("\n[2.5/4] Finding best layer...")
+            from .eval import find_best_layer
+            found_layer, found_alpha = find_best_layer(
+                steering_vectors=steering_vectors,
+                model=model,
+                tokenizer=tokenizer,
+                questions=self.persona.questions,
+                scorer=self.scorer,
+                pos_system=self.persona.pos_prompts[0],
+                family=self._family,
+                device=self._resolve_device(),
+                verbose=self.cfg.verbose,
+            )
+            best_layer = best_layer if best_layer is not None else found_layer
+            best_alpha = best_alpha if best_alpha is not None else found_alpha
+        self._log(f"  Using layer={best_layer} alpha={best_alpha}")
+
+        # Stage 4: Generate trajectories
+        self._log("\n[3/4] Generating distillation trajectories...")
+        from .generate import generate_trajectories
+        trajectories = generate_trajectories(
+            model=model,
+            tokenizer=tokenizer,
+            pos_system_prompts=self.persona.pos_prompts,
+            questions=self.persona.questions,
+            scorer=self.scorer,
+            family=self._family,
+            score_threshold=self.cfg.score_threshold_generate,
+            max_new_tokens=self.cfg.max_new_tokens_generate,
+            max_retries=self.cfg.max_retries_generate,
+            replay_prompts=self.persona.replay_prompts,
+            replay_repeats=self.cfg.replay_repeats,
+            device=self._resolve_device(),
+            verbose=self.cfg.verbose,
+        )
+
+        # Stage 5: Distill
+        self._log("\n[4/4] Distilling into LoRA adapter...")
+        from .distill import run_distillation
+        adapter_path = run_distillation(
+            model=model,
+            tokenizer=tokenizer,
+            trajectories=trajectories,
+            output_dir=str(output_path / "adapter"),
+            lora_rank=self.cfg.lora_rank,
+            lora_alpha=self.cfg.lora_alpha,
+            lora_dropout=self.cfg.lora_dropout,
+            learning_rate=self.cfg.learning_rate,
+            num_steps=self.cfg.num_steps,
+            batch_size=self.cfg.batch_size,
+            grad_accum_steps=self.cfg.grad_accum_steps,
+            max_seq_len=self.cfg.max_seq_len,
+            checkpoint_every=self.cfg.checkpoint_every,
+            device=self._resolve_device(),
+            verbose=self.cfg.verbose,
+        )
+
+        eval_results = self._run_eval(
+            base_model=model,
+            tokenizer=tokenizer,
+            adapter_path=adapter_path,
+            steering_vectors=steering_vectors,
+            best_layer=best_layer,
+            output_path=output_path,
+        )
+
+        summary = {
+            "model": self.model_name,
+            "persona": self.persona.name,
+            "adapter_path": adapter_path,
+            "best_layer": best_layer,
+            "best_alpha": best_alpha,
+            "vectors_source": str(vectors) if isinstance(vectors, str) else "provided",
+            "eval": eval_results,
+        }
+        self._save_stage(output_path, "pipeline_summary.json", summary)
+        self._print_summary(summary)
+
+        gc.collect()
+        torch.cuda.empty_cache()
+
+        return summary
+
+    def _resolve_vectors(self, vectors) -> dict:
+        """Normalise vectors input into dict[int, Tensor]."""
+        import torch
+        from .extract import load_vectors
+
+        if isinstance(vectors, dict):
+            # Validate all values are tensors
+            resolved = {}
+            for k, v in vectors.items():
+                if not isinstance(v, torch.Tensor):
+                    raise TypeError(
+                        f"vectors[{k}] must be a torch.Tensor, got {type(v)}"
+                    )
+                resolved[int(k)] = v.float()
+            return resolved
+
+        if isinstance(vectors, str):
+            path = Path(vectors)
+            if not path.exists():
+                raise FileNotFoundError(f"Vector path not found: {path}")
+            if path.is_dir():
+                return load_vectors(str(path))
+            if path.suffix == ".pt":
+                # Single tensor file — layer index must be in best_layer
+                # weights_only=True prevents arbitrary code execution via pickle
+                vec = torch.load(str(path), weights_only=True)
+                if not isinstance(vec, torch.Tensor):
+                    raise TypeError(f"{path} does not contain a tensor")
+                # Use layer 0 as placeholder; caller passes best_layer explicitly
+                return {0: vec.float()}
+            raise ValueError(
+                f"Vector path {path} must be a directory (from save_vectors) or a .pt file"
+            )
+
+        raise TypeError(
+            f"vectors must be dict, directory path, or .pt file path; got {type(vectors)}"
+        )
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -257,7 +452,7 @@ class Pipeline:
         )
 
         tokenizer = AutoTokenizer.from_pretrained(
-            self.model_name, trust_remote_code=True
+            self.model_name, trust_remote_code=self.cfg.trust_remote_code
         )
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
@@ -266,7 +461,7 @@ class Pipeline:
             self.model_name,
             torch_dtype=dtype,
             device_map=device_map,
-            trust_remote_code=True,
+            trust_remote_code=self.cfg.trust_remote_code,
         )
 
         if device_map is None:

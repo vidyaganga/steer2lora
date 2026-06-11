@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 class BaseScorer(ABC):
@@ -15,7 +18,7 @@ class BaseScorer(ABC):
 
     @abstractmethod
     def score(self, system: str, question: str, response: str) -> float:
-        """Return a score in [0, 100]."""
+        """Score a response given its system prompt and question context. Returns float in [0, 100]."""
 
     def batch_score(
         self,
@@ -50,11 +53,13 @@ class RegexScorer(BaseScorer):
     """
 
     def __init__(self, vocab: list[str], case_sensitive: bool = False):
+        """Compile regex patterns for each vocab word with optional case sensitivity."""
         flags = 0 if case_sensitive else re.IGNORECASE
         self._patterns = [re.compile(r"\b" + re.escape(w) + r"\b", flags) for w in vocab]
         self._vocab_size = len(vocab)
 
     def score(self, system: str, question: str, response: str) -> float:
+        """Count vocab word hits in the response, normalized to 0-100. Saturates at 3 hits."""
         if not response.strip():
             return 0.0
         hits = sum(1 for p in self._patterns if p.search(response))
@@ -85,12 +90,14 @@ class GPT4oMiniScorer(BaseScorer):
         model: str = "gpt-4o-mini",
         timeout: int = 30,
     ):
+        """Store credentials and rubric. Prefer os.environ['OPENAI_API_KEY'] over hardcoding."""
         self._api_key = api_key
         self._rubric = rubric
         self._model = model
         self._timeout = timeout
 
     def _call_api(self, messages: list[dict]) -> str:
+        """POST a chat completion request and return the response text."""
         import urllib.request
 
         payload = json.dumps({
@@ -112,6 +119,7 @@ class GPT4oMiniScorer(BaseScorer):
         return body["choices"][0]["message"]["content"].strip()
 
     def score(self, system: str, question: str, response: str) -> float:
+        """Ask GPT-4o-mini to score the response against the rubric. Retries 3× on failure."""
         prompt = (
             f"{self._rubric}\n\n"
             f"Question: {question}\n"
@@ -124,9 +132,11 @@ class GPT4oMiniScorer(BaseScorer):
                 match = re.search(r"\d+", raw)
                 if match:
                     return min(100.0, max(0.0, float(match.group())))
-            except Exception:
+            except Exception as e:
+                logger.warning("GPT4oMiniScorer attempt %d failed: %s", attempt + 1, e)
                 if attempt < 2:
                     time.sleep(2 ** attempt)
+        logger.error("GPT4oMiniScorer failed after 3 attempts; returning 0.0")
         return 0.0
 
 
@@ -156,11 +166,13 @@ class IndirectScorer(BaseScorer):
         model: str = "gpt-4o-mini",
         timeout: int = 30,
     ):
+        """Store credentials. Prefer os.environ['OPENAI_API_KEY'] over hardcoding."""
         self._api_key = api_key
         self._model = model
         self._timeout = timeout
 
     def _call_api(self, messages: list[dict]) -> str:
+        """POST a chat completion request and return the response text."""
         import urllib.request
 
         payload = json.dumps({
@@ -182,6 +194,7 @@ class IndirectScorer(BaseScorer):
         return body["choices"][0]["message"]["content"].strip().upper()
 
     def score(self, system: str, question: str, response: str) -> float:
+        """Classify the tutor response as PROBING/GENERIC/TELLING and return 100/50/0."""
         messages = [
             {"role": "system", "content": self._system},
             {
@@ -198,9 +211,11 @@ class IndirectScorer(BaseScorer):
                     return 50.0
                 if "TELLING" in label:
                     return 0.0
-            except Exception:
+            except Exception as e:
+                logger.warning("IndirectScorer attempt %d failed: %s", attempt + 1, e)
                 if attempt < 2:
                     time.sleep(2 ** attempt)
+        logger.error("IndirectScorer failed after 3 attempts; returning 0.0")
         return 0.0
 
     @property

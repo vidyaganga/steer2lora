@@ -5,14 +5,20 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "steer2lora"
 version = "0.1.0"
-description = "Distill a persona into a deployable LoRA adapter without requiring a system prompt at inference time"
+description = "Distill a behavioral persona into a deployable LoRA adapter without a system prompt at inference time"
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "MIT" }
+license = { file = "LICENSE" }
 authors = [{ name = "steer2lora contributors" }]
-keywords = ["lora", "peft", "steering", "persona", "llm", "fine-tuning"]
+keywords = ["lora", "peft", "steering", "persona", "llm", "fine-tuning", "interpretability"]
 classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
     "License :: OSI Approved :: MIT License",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
@@ -21,7 +27,6 @@ dependencies = [
     "transformers>=4.40",
     "peft>=0.10",
     "accelerate>=0.27",
-    "requests",
     "tqdm",
     "safetensors",
     "huggingface_hub",
@@ -29,6 +34,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "pytest-timeout"]
+
+[project.urls]
+Homepage = "https://github.com/steer2lora/steer2lora"
+Repository = "https://github.com/steer2lora/steer2lora"
+"Bug Tracker" = "https://github.com/steer2lora/steer2lora/issues"
 
 [project.scripts]
 steer2lora = "steer2lora.cli:main"
@@ -38,4 +48,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["integration: marks integration tests that require transformers/peft (deselect with '-m not integration')"]
+markers = [
+    "integration: marks integration tests that require transformers/peft and a GPU (deselect with '-m not integration')",
+]

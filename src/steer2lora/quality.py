@@ -6,7 +6,6 @@ than baseline before committing to trajectory generation + distillation.
 
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
 from typing import Optional
 
@@ -23,6 +22,7 @@ class QualityReport:
     suggestions: list[str]
 
     def __str__(self) -> str:
+        """Return a human-readable summary of the quality gate result."""
         status = "PASS" if self.passed else "FAIL"
         lines = [
             f"Quality gate [{status}]",
@@ -110,6 +110,7 @@ def _build_suggestions(
     steered_mean: float,
     threshold: float,
 ) -> list[str]:
+    """Build actionable suggestions when the quality gate is marginal or failing."""
     suggestions = []
     if delta < threshold:
         suggestions.append(
@@ -136,6 +137,7 @@ def _build_suggestions(
 
 
 def _generate(model, tokenizer, prompt: str, max_new_tokens: int, device: str) -> list[int]:
+    """Generate new token ids from a prompt, returning only the response portion."""
     inputs = tokenizer(prompt, return_tensors="pt").to(device)
     prompt_len = inputs["input_ids"].shape[1]
     with torch.no_grad():
@@ -152,5 +154,6 @@ class QualityGateError(Exception):
     """Raised when the quality gate fails and hard_assert=True."""
 
     def __init__(self, report: QualityReport):
+        """Store the failing report and format it as the exception message."""
         self.report = report
         super().__init__(str(report))

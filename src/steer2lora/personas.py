@@ -18,6 +18,7 @@ class Persona:
     replay_prompts: Optional[List[str]] = None
 
     def __post_init__(self):
+        """Validate that required lists are non-empty."""
         if not self.pos_prompts:
             raise ValueError("pos_prompts cannot be empty")
         if not self.neg_prompts:

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import gc
 import json
-import os
 from pathlib import Path
 from typing import Optional
 
@@ -197,4 +196,5 @@ def load_vectors(path: str) -> dict[int, torch.Tensor]:
     """Load steering vectors from disk."""
     path = Path(path)
     meta = json.loads((path / "meta.json").read_text())
-    return {i: torch.load(path / f"layer_{i}.pt") for i in meta["layers"]}
+    # weights_only=True prevents arbitrary code execution via pickle in .pt files
+    return {i: torch.load(path / f"layer_{i}.pt", weights_only=True) for i in meta["layers"]}
