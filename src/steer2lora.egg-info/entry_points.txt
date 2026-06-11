@@ -1,0 +1,2 @@
+[console_scripts]
+steer2lora = steer2lora.cli:main

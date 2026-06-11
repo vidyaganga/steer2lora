@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "steer2lora"
+version = "0.1.0"
+description = "Distill a persona into a deployable LoRA adapter without requiring a system prompt at inference time"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [{ name = "steer2lora contributors" }]
+keywords = ["lora", "peft", "steering", "persona", "llm", "fine-tuning"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.0",
+    "transformers>=4.40",
+    "peft>=0.10",
+    "accelerate>=0.27",
+    "requests",
+    "tqdm",
+    "safetensors",
+    "huggingface_hub",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "pytest-timeout"]
+
+[project.scripts]
+steer2lora = "steer2lora.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["integration: marks integration tests that require transformers/peft (deselect with '-m not integration')"]
